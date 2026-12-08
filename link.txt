@@ -1,1 +1,1 @@
-http://freeiptv.ottc.xyz:80/get.php?username=758798661696&password=108740298710&type=m3u_plus&output=ts
+http://freeiptv.ottc.xyz:80/get.php?username=162001313996&password=098835707071&type=m3u_plus&output=ts
