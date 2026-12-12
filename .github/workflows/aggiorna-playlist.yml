@@ -16,32 +16,53 @@ concurrency:
 jobs:
   aggiorna:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Scarica la playlist completa
         id: dl
         run: |
-          URL=$(tr -d ' \r\n\t' < link.txt)
+          set -e
+          URL=$(tr -d ' \r\n\t' < link.txt || true)
           case "$URL" in
-            http://*|https://*) ;;
-            *) echo "link.txt non contiene un link valido: nessuna modifica."; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            http://*|https://*)
+              echo "::add-mask::$URL"
+              curl -fL --connect-timeout 30 --max-time 300 --retry 3 --retry-delay 5 \
+                -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
+                -o sorgente.m3u "$URL"
+              ls -lh sorgente.m3u
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "link.txt non contiene un link valido: nessuna modifica."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
           esac
-          echo "::add-mask::$URL"
-          curl -fL --retry 3 --max-time 2400 -A "Mozilla/5.0" -o sorgente.m3u "$URL"
-          ls -lh sorgente.m3u
 
       - name: Tieni solo i canali IT
-        if: steps.dl.outputs.skip != '1'
-        run: python3 filtra_it.py sorgente.m3u playlist-IT.m3u IT
+        id: filter
+        if: steps.dl.outputs.skip == 'false'
+        run: |
+          set -e
+          python3 filtra_it.py sorgente.m3u playlist-IT.m3u IT
+          ls -lh playlist-IT.m3u
 
       - name: Salva la playlist nel repository
-        if: steps.dl.outputs.skip != '1'
+        if: steps.dl.outputs.skip == 'false'
         run: |
+          set -e
           rm -f sorgente.m3u
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add playlist-IT.m3u
-          git diff --cached --quiet || git commit -m "Aggiorna playlist IT"
+          git add -f playlist-IT.m3u
+          if git diff --cached --quiet; then
+            echo "Nessuna modifica a playlist-IT.m3u"
+            exit 0
+          fi
+          git commit -m "Aggiorna playlist IT"
+          git pull --rebase --autostash origin "$(git rev-parse --abbrev-ref HEAD)"
           git push
