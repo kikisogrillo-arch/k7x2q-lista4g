@@ -26,14 +26,35 @@ jobs:
       - name: Scarica la playlist completa
         id: dl
         run: |
-          set -e
           URL=$(tr -d ' \r\n\t' < link.txt || true)
           case "$URL" in
             http://*|https://*)
               echo "::add-mask::$URL"
-              curl -fL --connect-timeout 30 --max-time 300 --retry 3 --retry-delay 5 \
-                -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
-                -o sorgente.m3u "$URL"
+              ok=0
+              for i in 1 2 3; do
+                rm -f sorgente.m3u hdr.txt
+                code=0
+                curl -fL --connect-timeout 30 --max-time 600 \
+                  -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
+                  -D hdr.txt -o sorgente.m3u "$URL" || code=$?
+                if [ "$code" = 0 ]; then ok=1; break; fi
+                echo "Tentativo $i fallito (curl $code)"
+                if [ "$code" = 18 ] && [ -f sorgente.m3u ]; then
+                  exp=$(grep -i '^content-length' hdr.txt | tail -1 | tr -dc '0-9')
+                  act=$(stat -c%s sorgente.m3u)
+                  echo "Dimensione: $act / attesa: $exp"
+                  if [ -n "$exp" ] && [ $((act * 100)) -ge $((exp * 99)) ]; then
+                    echo "File completo al 99%: lo accetto."
+                    ok=1; break
+                  fi
+                fi
+                sleep 10
+              done
+              if [ "$ok" != 1 ]; then
+                echo "Download non riuscito dopo 3 tentativi."
+                exit 1
+              fi
+              rm -f hdr.txt
               ls -lh sorgente.m3u
               echo "skip=false" >> "$GITHUB_OUTPUT"
               ;;
@@ -53,12 +74,10 @@ jobs:
       - name: Diagnostica gruppi
         if: steps.dl.outputs.skip == 'false'
         run: |
-          echo "--- esempi di righe EXTINF ---"
-          grep -m3 '^#EXTINF' sorgente.m3u || true
-          echo "--- gruppi più frequenti ---"
-          grep -o 'group-title="[^"]*"' sorgente.m3u | sort | uniq -c | sort -rn | head -40 || true
-          echo "--- gruppi con ital / IT ---"
-          grep -o 'group-title="[^"]*"' sorgente.m3u | grep -iE 'ital|\bIT\b|\|IT' | sort | uniq -c | sort -rn | head -20 || true
+          echo "--- gruppi NON global con ital / IT ---"
+          grep '^#EXTINF' sorgente.m3u | grep -v 'group-title="GLOBAL' | grep -o 'group-title="[^"]*"' | sort | uniq -c | sort -rn | grep -iE 'ital|\bIT\b' | head -40 || true
+          echo "--- prefissi dei gruppi non global ---"
+          grep '^#EXTINF' sorgente.m3u | grep -v 'group-title="GLOBAL' | grep -o 'group-title="[^:"]*' | sort | uniq -c | sort -rn | head -20 || true
 
       - name: Tieni solo i canali IT
         id: filter
