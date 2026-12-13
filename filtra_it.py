@@ -1,25 +1,39 @@
 #!/usr/bin/env python3
 """Tiene solo i canali di uno o piu' macro gruppi (default: IT).
 Uso: python3 filtra_it.py sorgente.m3u playlist-IT.m3u IT
+Riconosce IT / ITALIA / ITALY in qualsiasi punto del group-title,
+oppure un tvg-name che inizia con "IT:". Ignora i gruppi GLOBAL (film/serie).
 Legge il file riga per riga, quindi regge anche playlist da centinaia di MB."""
 import re
 import sys
 
-SEP = re.compile(r'\s*[|:»>/\\•·]\s*|\s+[-–—]\s+')
+SEP = re.compile(r'[\s|:»>/\\•·\[\]()\-–—,]+')
 GT = re.compile(r'group-title="([^"]*)"', re.I)
+TN = re.compile(r'tvg-name="([^"]*)"', re.I)
+PREFIX = re.compile(r'^([a-z]{2,3})\s*[:|]')
+ALIAS = {"it": {"it", "italia", "italy", "italian", "italiano", "italiana"}}
 
 
-def macro(g):
-    if not g:
-        return "Senza gruppo"
-    s = SEP.split(g)[0].strip() or g
-    if s == g and " " in g and len(g) > 14:
-        s = g.split()[0]
-    return s
+def tokens(s):
+    return [t for t in SEP.split(s.lower()) if t]
+
+
+def keep_channel(pend, keep):
+    m = GT.search(pend)
+    group = tokens(m.group(1)) if m else []
+    if group[:1] == ["global"]:
+        return False
+    if any(t in keep for t in group):
+        return True
+    n = TN.search(pend)
+    p = PREFIX.match(n.group(1).strip().lower()) if n else None
+    return bool(p and p.group(1) in keep)
 
 
 def main(src, dst, keep):
     keep = {k.strip().lower() for k in keep.split(",") if k.strip()}
+    for k in list(keep):
+        keep |= ALIAS.get(k, set())
     tot = out_n = 0
     pend = None
     with open(src, encoding="utf-8", errors="replace") as f, \
@@ -36,11 +50,9 @@ def main(src, dst, keep):
                     pend += "\n" + line
                 continue
             tot += 1
-            if pend is not None:
-                m = GT.search(pend)
-                if macro(m.group(1).strip() if m else "").lower() in keep:
-                    out.write(pend + "\n" + line + "\n")
-                    out_n += 1
+            if pend is not None and keep_channel(pend, keep):
+                out.write(pend + "\n" + line + "\n")
+                out_n += 1
             pend = None
     print(f"Canali letti: {tot} - tenuti: {out_n}")
     if out_n == 0:
