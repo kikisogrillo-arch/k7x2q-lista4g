@@ -17,6 +17,11 @@ jobs:
   aggiorna:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # === SOLO QUESTE 3 RIGHE DA MODIFICARE (voci separate da |) ===
+      GRUPPI_EXTRA: ""     # pezzi di nome gruppo da tenere, es: "EU: SPORT|[24/7 O-D]"
+      CANALI_EXTRA: ""     # pezzi di nome canale da tenere, es: "SKY SPORT|RAI 1"
+      CERCA: ""            # se compilato, stampa in che gruppi stanno questi canali, es: "RAI 1|CANALE 5"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,27 +69,81 @@ jobs:
               ;;
           esac
 
-      - name: Controllo sorgente
-        if: steps.dl.outputs.skip == 'false'
+      - name: Cerca canali (diagnostica)
+        if: steps.dl.outputs.skip == 'false' && env.CERCA != ''
         run: |
-          head -c 300 sorgente.m3u
-          echo
-          echo "Righe EXTINF: $(grep -c '^#EXTINF' sorgente.m3u)"
-
-      - name: Diagnostica gruppi
-        if: steps.dl.outputs.skip == 'false'
-        run: |
-          echo "--- gruppi NON global con ital / IT ---"
-          grep '^#EXTINF' sorgente.m3u | grep -v 'group-title="GLOBAL' | grep -o 'group-title="[^"]*"' | sort | uniq -c | sort -rn | grep -iE 'ital|\bIT\b' | head -40 || true
-          echo "--- prefissi dei gruppi non global ---"
-          grep '^#EXTINF' sorgente.m3u | grep -v 'group-title="GLOBAL' | grep -o 'group-title="[^:"]*' | sort | uniq -c | sort -rn | head -20 || true
+          echo "--- gruppi che contengono: $CERCA ---"
+          grep -iE "^#EXTINF.*tvg-name=\"[^\"]*($CERCA)" sorgente.m3u | grep -o 'group-title="[^"]*"' | sort | uniq -c | sort -rn | head -40 || true
+          echo "--- esempi ---"
+          grep -iE "^#EXTINF.*tvg-name=\"[^\"]*($CERCA)" sorgente.m3u | cut -c1-250 | head -15 || true
 
       - name: Tieni solo i canali IT
         id: filter
         if: steps.dl.outputs.skip == 'false'
         run: |
           set -e
-          python3 filtra_it.py sorgente.m3u playlist-IT.m3u IT
+          python3 - sorgente.m3u playlist-IT.m3u <<'PY'
+          import os, re, sys
+
+          src, dst = sys.argv[1], sys.argv[2]
+          KEEP = {"it", "italia", "italy", "italian", "italiano", "italiana"}
+
+
+          def lista(nome):
+              return [x.strip().lower() for x in os.environ.get(nome, "").split("|") if x.strip()]
+
+
+          GX, CX = lista("GRUPPI_EXTRA"), lista("CANALI_EXTRA")
+          SEP = re.compile(r'[\s|:»>/\\•·\[\]()\-–—,]+')
+          GT = re.compile(r'group-title="([^"]*)"', re.I)
+          TN = re.compile(r'tvg-name="([^"]*)"', re.I)
+          PREFIX = re.compile(r'^([a-z]{2,3})\s*[:|]')
+
+
+          def tokens(s):
+              return [t for t in SEP.split(s.lower()) if t]
+
+
+          def tieni(pend):
+              m = GT.search(pend)
+              g = m.group(1).lower() if m else ""
+              n = TN.search(pend)
+              name = n.group(1).strip().lower() if n else ""
+              if any(x in g for x in GX) or any(x in name for x in CX):
+                  return True
+              gt = tokens(g)
+              if gt[:1] == ["global"]:
+                  return False
+              if any(t in KEEP for t in gt):
+                  return True
+              p = PREFIX.match(name)
+              return bool(p and p.group(1) in KEEP)
+
+
+          tot = out_n = 0
+          pend = None
+          with open(src, encoding="utf-8", errors="replace") as f, \
+               open(dst, "w", encoding="utf-8", newline="\n") as out:
+              out.write("#EXTM3U\n")
+              for raw in f:
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  if line.startswith("#"):
+                      if line.startswith("#EXTINF"):
+                          pend = line
+                      elif pend is not None and not line.startswith("#EXTM3U"):
+                          pend += "\n" + line
+                      continue
+                  tot += 1
+                  if pend is not None and tieni(pend):
+                      out.write(pend + "\n" + line + "\n")
+                      out_n += 1
+                  pend = None
+          print(f"Canali letti: {tot} - tenuti: {out_n}")
+          if out_n == 0:
+              sys.exit("Nessun canale trovato: non aggiorno la playlist.")
+          PY
           ls -lh playlist-IT.m3u
 
       - name: Salva la playlist nel repository
