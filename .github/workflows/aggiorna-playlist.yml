@@ -49,7 +49,16 @@ jobs:
           head -c 300 sorgente.m3u
           echo
           echo "Righe EXTINF: $(grep -c '^#EXTINF' sorgente.m3u)"
-          echo "Canali IT: $(grep -ci 'IT' sorgente.m3u)"
+
+      - name: Diagnostica gruppi
+        if: steps.dl.outputs.skip == 'false'
+        run: |
+          echo "--- esempi di righe EXTINF ---"
+          grep -m3 '^#EXTINF' sorgente.m3u || true
+          echo "--- gruppi più frequenti ---"
+          grep -o 'group-title="[^"]*"' sorgente.m3u | sort | uniq -c | sort -rn | head -40 || true
+          echo "--- gruppi con ital / IT ---"
+          grep -o 'group-title="[^"]*"' sorgente.m3u | grep -iE 'ital|\bIT\b|\|IT' | sort | uniq -c | sort -rn | head -20 || true
 
       - name: Tieni solo i canali IT
         id: filter
